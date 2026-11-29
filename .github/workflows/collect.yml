@@ -46,8 +46,8 @@ jobs:
         run: python scripts/gie_tail.py agsi
         env:
           GIE_KEY: ${{ secrets.GIE_KEY }}
-          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
-          B2_APP_KEY: ${{ secrets.B2_APP_KEY }}
+          B2_KEY_ID: ${{ secrets.B2_KEY_ID || secrets.KEYID }}
+          B2_APP_KEY: ${{ secrets.B2_APP_KEY || secrets.APPLICATIONKEY }}
           B2_ENDPOINT: "https://s3.us-east-005.backblazeb2.com"
           B2_REGION: "us-east-005"
           B2_BUCKET: "kilambi-research"
@@ -56,8 +56,8 @@ jobs:
         run: python scripts/gie_tail.py alsi
         env:
           GIE_KEY: ${{ secrets.GIE_KEY }}
-          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
-          B2_APP_KEY: ${{ secrets.B2_APP_KEY }}
+          B2_KEY_ID: ${{ secrets.B2_KEY_ID || secrets.KEYID }}
+          B2_APP_KEY: ${{ secrets.B2_APP_KEY || secrets.APPLICATIONKEY }}
           B2_ENDPOINT: "https://s3.us-east-005.backblazeb2.com"
           B2_REGION: "us-east-005"
           B2_BUCKET: "kilambi-research"
@@ -79,8 +79,8 @@ jobs:
       - name: ENTSOG recent flows, main and UK
         run: python scripts/entsog_recent.py
         env:
-          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
-          B2_APP_KEY: ${{ secrets.B2_APP_KEY }}
+          B2_KEY_ID: ${{ secrets.B2_KEY_ID || secrets.KEYID }}
+          B2_APP_KEY: ${{ secrets.B2_APP_KEY || secrets.APPLICATIONKEY }}
           B2_ENDPOINT: "https://s3.us-east-005.backblazeb2.com"
           B2_REGION: "us-east-005"
           B2_BUCKET: "kilambi-research"
@@ -102,8 +102,8 @@ jobs:
       - name: National Gas GB recent
         run: python scripts/natgas_recent.py
         env:
-          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
-          B2_APP_KEY: ${{ secrets.B2_APP_KEY }}
+          B2_KEY_ID: ${{ secrets.B2_KEY_ID || secrets.KEYID }}
+          B2_APP_KEY: ${{ secrets.B2_APP_KEY || secrets.APPLICATIONKEY }}
           B2_ENDPOINT: "https://s3.us-east-005.backblazeb2.com"
           B2_REGION: "us-east-005"
           B2_BUCKET: "kilambi-research"
