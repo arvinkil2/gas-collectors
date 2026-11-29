@@ -45,7 +45,7 @@ jobs:
       - name: AGSI tail
         run: python scripts/gie_tail.py agsi
         env:
-          GIE_KEY: ${{ secrets.GIE_KEY }}
+          GIE_KEY: ${{ secrets.GIE_KEY || secrets.GIEKEY }}
           B2_KEY_ID: ${{ secrets.B2_KEY_ID || secrets.KEYID }}
           B2_APP_KEY: ${{ secrets.B2_APP_KEY || secrets.APPLICATIONKEY }}
           B2_ENDPOINT: "https://s3.us-east-005.backblazeb2.com"
@@ -55,7 +55,7 @@ jobs:
         if: always()
         run: python scripts/gie_tail.py alsi
         env:
-          GIE_KEY: ${{ secrets.GIE_KEY }}
+          GIE_KEY: ${{ secrets.GIE_KEY || secrets.GIEKEY }}
           B2_KEY_ID: ${{ secrets.B2_KEY_ID || secrets.KEYID }}
           B2_APP_KEY: ${{ secrets.B2_APP_KEY || secrets.APPLICATIONKEY }}
           B2_ENDPOINT: "https://s3.us-east-005.backblazeb2.com"
