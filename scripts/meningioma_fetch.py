@@ -23,6 +23,15 @@ PANEL = os.path.join(HERE, "meningioma_panel.tsv")
 PREFIX = "meningioma/v1"
 UA = {"User-Agent": "meningioma-research/1.0 (kilambi research data acquisition)"}
 manifest = []
+_s3 = None
+def s3client():
+    global _s3
+    if _s3 is None and os.environ.get("B2_KEY_ID"):
+        import boto3
+        _s3 = boto3.client("s3", endpoint_url="https://s3.us-east-005.backblazeb2.com",
+                           aws_access_key_id=os.environ["B2_KEY_ID"],
+                           aws_secret_access_key=os.environ["B2_APP_KEY"])
+    return _s3
 
 def genes():
     rows = []
@@ -34,9 +43,15 @@ def genes():
     return rows
 
 def get(url, binary=False, timeout=120, data=None, headers=None):
-    req = urllib.request.Request(url, data=data, headers={**UA, **(headers or {})})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read() if binary else r.read().decode("utf-8", "replace")
+    for i in range(5):
+        try:
+            req = urllib.request.Request(url, data=data, headers={**UA, **(headers or {})})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read() if binary else r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and i < 4:
+                time.sleep(20 * (i + 1)); continue
+            raise
 
 def save(relpath, content, source, url, note=""):
     if isinstance(content, str):
@@ -49,6 +64,18 @@ def save(relpath, content, source, url, note=""):
     entry = {"key": f"{PREFIX}/{relpath}", "source": source, "url": url,
              "bytes": len(content), "sha256": sha, "note": note,
              "retrieved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    c = s3client()
+    if c is not None:
+        try:
+            c.put_object(Bucket=os.environ.get("B2_BUCKET", "kilambi-research"),
+                         Key=entry["key"], Body=content, Metadata={"sha256": sha})
+            head = c.head_object(Bucket=os.environ.get("B2_BUCKET", "kilambi-research"), Key=entry["key"])
+            entry["b2_verified"] = head["Metadata"].get("sha256") == sha
+            print("b2 ok", entry["key"], entry["b2_verified"], flush=True)
+        except Exception as e:
+            entry["b2_verified"] = False
+            entry["b2_error"] = f"{type(e).__name__}: {e}"[:300]
+            print("b2 FAILED", entry["key"], e, flush=True)
     manifest.append(entry)
     print("saved", relpath, len(content), flush=True)
     return entry
@@ -107,18 +134,18 @@ def per_gene(sym):
                      {"attribute": "rcsb_polymer_entity_container_identifiers.reference_sequence_identifiers.database_accession",
                       "operator": "exact_match", "value": acc}},
                      "return_type": "entry", "request_options": {"paginate": {"start": 0, "rows": 100}}}
-            j = json.loads(get("https://search.rcsb.org/rcsbsearch/v2/query", data=json.dumps(query).encode(),
-                               headers={"Content-Type": "application/json"}))
+            raw = get("https://search.rcsb.org/rcsbsearch/v2/query", data=json.dumps(query).encode(),
+                      headers={"Content-Type": "application/json"})
+            j = json.loads(raw) if raw.strip() else {"result_set": []}
             ids = [r["identifier"] for r in j.get("result_set", [])]
             save(f"structures/pdb/{sym}_{acc}_entries.json", json.dumps({"pdb_ids": ids}, indent=1), "RCSB PDB", "search.rcsb.org")
             for pid in ids[:int(os.environ.get("PDB_MAX_PER_GENE", "10"))]:
                 save(f"structures/pdb/{pid}.cif", get(f"https://files.rcsb.org/download/{pid}.cif", binary=True),
                      "RCSB PDB", f"files.rcsb.org/download/{pid}.cif")
         attempt(pdb, f"PDB:{sym}")
-        def reactome():
-            j = get(f"https://reactome.org/ContentService/data/pathways/low/entity/{acc}?species=9606")
-            save(f"pathways/reactome/{sym}.json", j, "Reactome", "ContentService pathways low entity")
-        attempt(reactome, f"Reactome:{sym}")
+        # Reactome per-gene ContentService form returned 404 in run 1;
+        # pathway membership comes from the bulk UniProt2Reactome file in cohorts().
+        pass
     if ensg:
         def hpa():
             j = get(f"https://www.proteinatlas.org/{ensg}.json", binary=True)
@@ -146,12 +173,11 @@ def cohorts():
     def cbio():
         j = json.loads(get("https://www.cbioportal.org/api/studies?projection=DETAILED&pageSize=100000"))
         mng = [s for s in j if "meningioma" in (s.get("name", "") + s.get("description", "")).lower()
-               or s["studyId"].startswith("mng")]
+               or s["studyId"].startswith("mng") or s.get("cancerTypeId") == "mng"]
         save("studies/cbioportal/meningioma_studies.json", json.dumps(mng, indent=1), "cBioPortal", "cbioportal.org/api/studies")
         for s in mng:
             sid = s["studyId"]
-            for kind, ep in [("mutations", f"molecular-profiles/{sid}_mutations/data?sampleListId={sid}_all"),
-                             ("clinical_patients", f"studies/{sid}/clinical-data?clinicalDataType=PATIENT&pageSize=100000"),
+            for kind, ep in [("clinical_patients", f"studies/{sid}/clinical-data?clinicalDataType=PATIENT&pageSize=100000"),
                              ("clinical_samples", f"studies/{sid}/clinical-data?clinicalDataType=SAMPLE&pageSize=100000")]:
                 attempt(lambda ep=ep, sid=sid, kind=kind: save(
                     f"studies/cbioportal/{sid}_{kind}.json",
@@ -162,6 +188,7 @@ def cohorts():
                      note="full study archive as published")
             attempt(tarball, f"cBioPortal tarball:{sid}")
     attempt(cbio, "cBioPortal")
+    geo_ids_holder = []
     def geo():
         base = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
         ids, retstart = [], 0
@@ -171,6 +198,7 @@ def cohorts():
             retstart += 500
             if retstart >= int(j["esearchresult"]["count"]):
                 break
+        geo_ids_holder.extend(ids)
         save("studies/geo/gds_ids.json", json.dumps({"count": len(ids), "ids": ids}), "GEO", "eutils esearch gds meningioma")
         for i in range(0, len(ids), 200):
             s = get(f"{base}/esummary.fcgi?db=gds&id={','.join(ids[i:i+200])}&retmode=json")
@@ -210,11 +238,18 @@ def cohorts():
                     manifest.append({"key": None, "source": f"GEO full:{acc}:{kind}", "status": "FAILED",
                                      "error": f"{type(e).__name__}: {e}"[:300]})
         print("geo full spent bytes", spent, flush=True)
-    attempt(lambda: geo_full(ids), "GEO full files")
+    attempt(lambda: geo_full(geo_ids_holder), "GEO full files")
 
     def gwas():
-        j = get("https://www.ebi.ac.uk/gwas/rest/api/search/findByDisease?disease=meningioma&size=200")
-        save("variants/gwas_catalog/meningioma_search.json", j, "GWAS Catalog", "ebi.ac.uk/gwas/rest")
+        raw = get("https://www.ebi.ac.uk/gwas/api/search/downloads/full", binary=True, timeout=900)
+        save("variants/gwas_catalog/gwas_catalog_associations_full.tsv", raw, "GWAS Catalog",
+             "ebi.ac.uk/gwas/api/search/downloads/full", note="full association table; meningioma rows filtered in a later step")
+    def reactome_bulk():
+        for fn_, url in [("UniProt2Reactome_All_Levels.txt", "https://reactome.org/download/current/UniProt2Reactome_All_Levels.txt"),
+                         ("ReactomePathways.txt", "https://reactome.org/download/current/ReactomePathways.txt"),
+                         ("ReactomePathwaysRelation.txt", "https://reactome.org/download/current/ReactomePathwaysRelation.txt")]:
+            save(f"pathways/reactome/bulk/{fn_}", get(url, binary=True, timeout=900), "Reactome bulk", url)
+    attempt(reactome_bulk, "Reactome bulk")
 
     def clinvar_bulk():
         for fn_, url in [("clinvar.vcf.gz", "https://ftp.ncbi.nlm.nih.gov/pub/clinvar/vcf_GRCh38/clinvar.vcf.gz"),
@@ -252,6 +287,7 @@ def main():
         time.sleep(0.4)
     networks(syms)
     cohorts()
+    os.makedirs(os.path.join(ROOT, "manifests"), exist_ok=True)
     with open(os.path.join(ROOT, "manifests", "acquisition_manifest.json"), "w") as f:
         json.dump({"generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                    "items": manifest}, f, indent=1)
